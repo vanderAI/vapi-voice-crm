@@ -1,0 +1,660 @@
+{
+  "name": "Identity-Safe Qualified Callback (offline review)",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "offline-callback-review",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "1",
+      "name": "Webhook Vapi Inbound",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        224,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * SYNC: This file is the canonical source for workflow Node ID 2 `parameters.jsCode`.\n * After editing, run: node scripts/sync-node2-workflow.js\n *\n * n8n injects $json — do not add require() here.\n */\nconst FALLBACK = 'Data not provided';\n\nconst NAME_BLOCK = new Set(\n  ['glad', 'we', 'unknown', 'customer', 'assistant', 'riley', 'test'].map((s) => s.toLowerCase()),\n);\n\nfunction trimUnicode(v) {\n  if (v === undefined || v === null) return '';\n  return String(v).trim();\n}\n\nfunction trimAscii(v) {\n  if (v === undefined || v === null) return '';\n  const s = String(v);\n  let i = 0;\n  let j = s.length - 1;\n  while (i <= j && s.charCodeAt(i) <= 32) i += 1;\n  while (j >= i && s.charCodeAt(j) <= 32) j -= 1;\n  return i > j ? '' : s.slice(i, j + 1);\n}\n\n// HubSpot searches the national part. Keep the complete E.164 key for comparisons.\n// Calling prefixes from the ITU E.164 numbering plans (www.itu.int/oth/T0202).\nfunction nationalPhoneDigits(phone) {\n  if (typeof phone !== 'string' || !/^\\+[1-9]\\d{6,14}$/.test(phone)) return '';\n  const codes = (\n    '1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 ' +\n    '60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98 211 212 213 216 218 220 221 222 ' +\n    '223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 ' +\n    '244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 260 261 262 263 264 265 ' +\n    '266 267 268 269 290 291 297 298 299 350 351 352 353 354 355 356 357 358 359 370 371 ' +\n    '372 373 374 375 376 377 378 380 381 382 383 385 386 387 389 420 421 423 500 501 502 ' +\n    '503 504 505 506 507 508 509 590 591 592 593 594 595 596 597 598 599 670 672 673 674 ' +\n    '675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 800 808 850 852 ' +\n    '853 855 856 870 878 880 881 882 883 886 960 961 962 963 964 965 966 967 968 970 971 ' +\n    '972 973 974 975 976 977 979 992 993 994 995 996 998'\n  ).split(' ');\n  const country = codes.find(code => phone.startsWith('+' + code));\n  if (!country) return '';\n  const national = phone.slice(country.length + 1);\n  if ((country === '1' || country === '7') && national.length !== 10) return '';\n  return national;\n}\n\nfunction isValidE164Display(phone) {\n  return Boolean(nationalPhoneDigits(phone));\n}\n\nfunction normalizeToE164(input, defaultCountryDialDigits) {\n  if (typeof input !== 'string') return '';\n  const display = input.trim();\n  if (!/^(?:\\+\\d|0)(?:\\d|[ .-]|\\(\\d+\\))*$/.test(display) || /[ .-]$|\\(0\\)/.test(display)) return '';\n  const compact = display.replace(/[ ().-]/g, '');\n  let international = compact;\n  if (compact.startsWith('00')) international = '+' + compact.slice(2);\n  // The legacy fixture specifies an Iranian mobile in national trunk format.\n  // Other national formats need their own verified dialing contract.\n  else if (defaultCountryDialDigits === '98' && /^09\\d{9}$/.test(compact)) {\n    international = '+98' + compact.slice(1);\n  }\n  return isValidE164Display(international) ? international : '';\n}\n\nfunction isValidEmail(email) {\n  if (typeof email !== 'string' || email.length > 254) return false;\n  const parts = email.split('@');\n  if (parts.length !== 2) return false;\n  const [local, domain] = parts;\n  if (!local || local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;\n  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)) return false;\n  const labels = domain.split('.');\n  return labels.length >= 2 && labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));\n}\n\n/** Unicode letters, spaces, apostrophes, hyphens; length 2–80; blocklist unless structured. */\nfunction isValidNameToken(s, allowBlocklist) {\n  const t = trimUnicode(s);\n  if (t.length < 2 || t.length > 80) return false;\n  if (!/^[\\p{L}](?:[\\p{L}\\s'\\-.]{0,78}[\\p{L}])?$/u.test(t)) return false;\n  const lower = t.toLowerCase();\n  if (NAME_BLOCK.has(lower) && !allowBlocklist) return false;\n  const words = lower.split(/\\s+/).filter(Boolean);\n  for (let w = 0; w < words.length; w += 1) {\n    if (NAME_BLOCK.has(words[w]) && !allowBlocklist) return false;\n  }\n  return true;\n}\n\nfunction splitOnFirstSpace(full) {\n  const s = trimUnicode(full);\n  if (!s) return { first: '', last: '' };\n  const idx = s.search(/\\s/u);\n  if (idx < 0) return { first: s, last: '' };\n  const first = trimUnicode(s.slice(0, idx));\n  const last = trimUnicode(s.slice(idx + 1));\n  return { first, last };\n}\n\nfunction readFlat(container, key) {\n  if (!container || typeof container !== 'object') return '';\n  return typeof container[key] === 'string' ? container[key].trim() : '';\n}\n\nfunction isCrmIdentityV1Hint(v) {\n  return v === 'crm_identity_v1';\n}\n\nfunction hasCrmIdentityV1Hint(entry, key) {\n  if (isCrmIdentityV1Hint(key)) return true;\n  if (!entry || typeof entry !== 'object') return false;\n  const schema = entry.schema && typeof entry.schema === 'object' ? entry.schema : null;\n  return (\n    isCrmIdentityV1Hint(entry.name) ||\n    isCrmIdentityV1Hint(entry.title) ||\n    isCrmIdentityV1Hint(typeof entry.schema === 'string' ? entry.schema : '') ||\n    isCrmIdentityV1Hint(schema && schema.name) ||\n    isCrmIdentityV1Hint(schema && schema.title) ||\n    isCrmIdentityV1Hint(schema && schema.id) ||\n    isCrmIdentityV1Hint(schema && schema.$id)\n  );\n}\n\nfunction readBooleanPolicy(container, key) {\n  if (!container || typeof container !== 'object') return false;\n  return container[key] === true;\n}\n\nfunction hasHighIdentityConfidence(entry, result) {\n  const values = [result?.identity_confidence, result?.confidence, entry?.identity_confidence, entry?.confidence]\n    .filter(value => value != null);\n  return values.length > 0 && values.every(value => {\n    if (typeof value !== 'number' && typeof value !== 'string') return false;\n    const n = Number(value);\n    return Number.isFinite(n) && n >= 0.85 && n <= 1;\n  });\n}\n\nfunction isApprovedIdentitySource(result) {\n  const src = readFlat(result, 'identity_source').toLowerCase();\n  return src === 'caller_self_reported' || src === 'customer_payload';\n}\n\nfunction isApprovedIdentityConfirmationMethod(result) {\n  const method = readFlat(result, 'identity_confirmation_method').toLowerCase();\n  return (\n    method === 'caller_readback_confirmed' ||\n    method === 'caller_corrected_assistant_readback'\n  );\n}\n\nfunction hasConfirmedCrmIdentity(result) {\n  return (\n    readBooleanPolicy(result, 'caller_confirmed_identity') &&\n    isApprovedIdentityConfirmationMethod(result) &&\n    readFlat(result, 'identity_confidence_reason') !== ''\n  );\n}\n\nfunction normalizeNameForComparison(s) {\n  return trimUnicode(s).toLowerCase().replace(/\\s+/gu, ' ');\n}\n\n// Self-contained so the final create/update builders can apply precisely the same guard.\nfunction isPlaceholderIdentity(first, last) {\n  if (typeof first !== 'string' || typeof last !== 'string') return true;\n  const normalize = v => v.trim().toLowerCase().replace(/\\s+/gu, ' ');\n  const blocked = new Set([\n    '', 'unknown', 'customer', 'null', 'undefined', 'not provided', 'not extracted', 'data not provided',\n    'unknown customer', 'test user', 'demo user', 'sample user', 'caller customer', 'customer caller',\n  ]);\n  const f = normalize(first);\n  const l = normalize(last);\n  return blocked.has(f) || blocked.has(l) || blocked.has(f + ' ' + l);\n}\n\nfunction hasCompleteWritableName(first, last, allowBlocklist) {\n  if (isPlaceholderIdentity(first, last)) return false;\n  return isValidNameToken(first, allowBlocklist) && isValidNameToken(last, allowBlocklist);\n}\n\nfunction buildIdentityResult(first, last, nameSource, nameVerified, shouldWrite, sourcePath, reason) {\n  return {\n    firstName: first || 'Unknown',\n    lastName: last || 'Customer',\n    nameSource,\n    nameVerified,\n    shouldWriteNameToHubSpot: shouldWrite,\n    identityDebug: { sourcePath, reason },\n  };\n}\n\nfunction forEachStructuredOutputEntry(so, visit) {\n  if (!so) return;\n  if (Array.isArray(so)) {\n    for (let i = 0; i < so.length; i += 1) {\n      visit(so[i], `[${i}]`, '');\n    }\n    return;\n  }\n  if (typeof so === 'object') {\n    const keys = Object.keys(so).sort();\n    for (let k = 0; k < keys.length; k += 1) {\n      const key = keys[k];\n      visit(so[key], `[\"${key}\"]`, key);\n    }\n  }\n}\n\nfunction collectStructuredOutputHits(scopes, callId) {\n  const hits = [];\n  for (const { obj, base, bound } of scopes) {\n    const artifact = obj?.artifact;\n    const so = artifact?.structuredOutputs;\n    if (!so) continue;\n    forEachStructuredOutputEntry(so, (entry, sub, key) => {\n      if (!hasCrmIdentityV1Hint(entry, key)) return;\n      // Keep even an empty/malformed exact entry: it must veto writes and customer fallback.\n      const flat = entry && !Object.hasOwn(entry, 'result') &&\n        (entry.caller_first_name || entry.caller_last_name || entry.caller_full_name);\n      const result = flat ? entry : entry?.result;\n      const foreign = ![artifact, so, entry, result].every(value => sameCallReferences(value, callId));\n      hits.push({ entry, result, path: `${base}.artifact.structuredOutputs${sub}.result`, bound, foreign });\n    });\n    // A tagged object in place of an entries collection is malformed, not an absent identity.\n    if (hasCrmIdentityV1Hint(so)) hits.push({ path: `${base}.artifact.structuredOutputs` });\n  }\n  return hits;\n}\n\nfunction namesDisagree(values) {\n  const present = values.filter(value => value != null && value !== '');\n  return present.some(value => typeof value !== 'string') ||\n    new Set(present.map(normalizeNameForComparison).filter(Boolean)).size > 1;\n}\n\nfunction readIdentityFieldsFromResult(result, entry) {\n  let first = readFlat(result, 'caller_first_name') || readFlat(result, 'firstName');\n  let last = readFlat(result, 'caller_last_name') || readFlat(result, 'lastName');\n  const full = readFlat(result, 'caller_full_name');\n  let hasConflict = false;\n  if (full && (first || last)) {\n    const sp = splitOnFirstSpace(full);\n    if (first && last) {\n      hasConflict =\n        normalizeNameForComparison(`${first} ${last}`) !== normalizeNameForComparison(full);\n    } else if (first) {\n      hasConflict = normalizeNameForComparison(first) !== normalizeNameForComparison(sp.first);\n    } else {\n      hasConflict = normalizeNameForComparison(last) !== normalizeNameForComparison(sp.last);\n    }\n  }\n  if (hasConflict) return { first: '', last: '', hasConflict: true };\n  if ((!first || !last) && full) {\n    const sp = splitOnFirstSpace(full);\n    if (!first && sp.first) first = sp.first;\n    if (!last && sp.last) last = sp.last;\n    if (!first && full && !sp.last) first = full;\n  }\n  // Aliases and any duplicated outer fields corroborate, but cannot complete a nested result.\n  const disagrees = (chosen, keys) =>\n    namesDisagree([chosen, ...keys.flatMap(key => [result[key], entry[key]])]);\n  hasConflict = disagrees(first, ['caller_first_name', 'firstName', 'first_name', 'firstname']) ||\n    disagrees(last, ['caller_last_name', 'lastName', 'last_name', 'lastname']) ||\n    disagrees(first && last && `${first} ${last}`, ['caller_full_name', 'fullName', 'full_name']);\n  return { first, last, hasConflict };\n}\n\nfunction resolveIdentity(scopes, callId, customerScopes) {\n  // The offline webhook has no independently verified customer-name source.\n  // Same-call customer names can contradict structured evidence but cannot grant a write.\n  // Vapi can populate customer.name from the inbound SIP From header.\n  const sipDisplayName = scopes.some(({ bound, obj }) => bound && (obj.transport?.provider === 'vapi.sip' || obj.customer?.sipUri));\n  const customers = sipDisplayName ? [] : customerScopes;\n  const customerNames = customers.map(({ obj }) => obj.customer?.name);\n  const hits = collectStructuredOutputHits(scopes, callId);\n  if (hits.length) {\n    let approved;\n    let firstCandidate;\n    for (const { entry, result, path, bound, foreign } of hits) {\n      const reject = reason => buildIdentityResult('', '', 'structured', false, false, path, reason);\n      if (foreign) return reject('crm_identity_v1_call_conflict');\n      if (!result || typeof result !== 'object' || Array.isArray(result)) {\n        return reject('crm_identity_v1_not_writable');\n      }\n      // A map key/schema hint must not relabel an explicitly different output.\n      const labels = [entry.name, entry.title, typeof entry.schema === 'string' ? entry.schema : null,\n        entry.schema?.name, entry.schema?.title];\n      const policy = ['identity_source', 'identity_confirmation_method', 'caller_confirmed_identity', 'should_write_name_to_crm'];\n      if (labels.some(label => label != null && label !== 'crm_identity_v1') ||\n          policy.some(key => Object.hasOwn(entry, key) && entry[key] !== result[key])) {\n        return reject('crm_identity_v1_not_writable');\n      }\n      const { first, last, hasConflict } = readIdentityFieldsFromResult(result, entry);\n      if (hasConflict) return reject('crm_identity_v1_name_conflict');\n      if (first && last && isPlaceholderIdentity(first, last)) return reject('crm_identity_v1_placeholder');\n      const authorized = readBooleanPolicy(result, 'should_write_name_to_crm') &&\n        hasHighIdentityConfidence(entry, result) && isApprovedIdentitySource(result) &&\n        hasConfirmedCrmIdentity(result) && hasCompleteWritableName(first, last, true);\n      if (!authorized) return reject('crm_identity_v1_not_writable');\n      if (firstCandidate && (namesDisagree([first, firstCandidate.first]) || namesDisagree([last, firstCandidate.last]) ||\n          result.identity_source !== firstCandidate.result.identity_source ||\n          result.identity_confirmation_method !== firstCandidate.result.identity_confirmation_method)) {\n        return reject('crm_identity_v1_name_conflict');\n      }\n      const candidate = { first, last, result, path };\n      firstCandidate ??= candidate;\n      if (bound) approved ??= candidate;\n    }\n    if (approved) {\n      const trustedNames = customerNames.filter(name => {\n        if (typeof name !== 'string') return false;\n        const { first, last } = splitOnFirstSpace(name);\n        return hasCompleteWritableName(first, last, false);\n      });\n      if (namesDisagree([`${approved.first} ${approved.last}`, ...trustedNames])) {\n        return buildIdentityResult('', '', 'structured', false, false, approved.path, 'customer_payload_name_conflict');\n      }\n      return buildIdentityResult(approved.first, approved.last, 'structured', true, true, approved.path, 'crm_identity_v1');\n    }\n    return buildIdentityResult('', '', 'structured', false, false, hits[0].path, 'crm_identity_v1_not_writable');\n  }\n\n  return {\n    firstName: 'Unknown',\n    lastName: 'Customer',\n    nameSource: 'unknown',\n    nameVerified: false,\n    shouldWriteNameToHubSpot: false,\n    identityDebug: { sourcePath: '', reason: 'no_verified_identity' },\n  };\n}\n\nfunction normalizedCallId(id) {\n  if (typeof id !== 'string' || id.length > 128 || id.trim() !== id) return '';\n  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {\n    return id.toLowerCase();\n  }\n  return /^call[-_][a-z0-9]+(?:[-_][a-z0-9]+)*$/i.test(id) && !/^call[-_](unknown|null|undefined|none)$/i.test(id) ? id : '';\n}\n\n// Artifacts normally inherit their call. An explicit call reference can contradict that lineage.\nfunction sameCallReferences(obj, callId) {\n  if (!obj || typeof obj !== 'object') return true;\n  return ['callId', 'call_id'].every(key => !Object.hasOwn(obj, key) || normalizedCallId(obj[key]) === callId) &&\n    (!obj.call || !Object.hasOwn(obj.call, 'id') || normalizedCallId(obj.call.id) === callId);\n}\n\nfunction stableCallId(message, root) {\n  const id = normalizedCallId(message?.call?.id);\n  return id && [message, message.call, root, root?.call].every(obj => sameCallReferences(obj, id)) ? id : '';\n}\n\nfunction finalText(scopes, callId, container, field) {\n  let chosen = '';\n  let comparable = '';\n  for (const { obj, bound } of scopes) {\n    if (!bound) continue;\n    const part = obj[container];\n    const value = part?.[field];\n    if (value == null || value === '') continue;\n    if (!sameCallReferences(part, callId) || typeof value !== 'string') return null;\n    const text = value.trim().replace(/\\r\\n?/g, '\\n').replace(/[ \\t]+/g, ' ');\n    if (!text) continue;\n    if (chosen && text !== comparable) return null;\n    if (!chosen) {\n      chosen = value;\n      comparable = text;\n    }\n  }\n  return chosen;\n}\n\nfunction runCleaningNode($json, env) {\n  const envRef = env || (typeof $env !== 'undefined' ? $env : {});\n  const defaultCountryDialDigits =\n    envRef && envRef.VAPI_DEFAULT_PHONE_COUNTRY ? trimUnicode(String(envRef.VAPI_DEFAULT_PHONE_COUNTRY)) : '';\n\n  try {\n    const root = $json?.body || $json;\n    const message = root?.message ?? root;\n\n    const rootTypeRaw = root?.type;\n    const msgTypeRaw = message?.type;\n    const vapiMessageType = typeof msgTypeRaw === 'string' ? msgTypeRaw.toLowerCase() : '';\n    const rootTypeLower = typeof rootTypeRaw === 'string' ? rootTypeRaw.toLowerCase() : '';\n    const isFinalType = type => type === 'end-of-call-report' || type === 'call.ended';\n    const isFinalPayload = (isFinalType(vapiMessageType) || (msgTypeRaw == null && rootTypeLower === 'call.ended')) &&\n      (rootTypeRaw == null || isFinalType(rootTypeLower));\n    const callId = stableCallId(message, root);\n\n    const makeEarly = (extra) => ({\n      json: {\n        skipped: true,\n        skipReason: 'incomplete_or_intermediate_payload',\n        vapiMessageType,\n        rootType: String(rootTypeRaw ?? ''),\n        hubspotProceed: false,\n        normalizedPhone: FALLBACK,\n        phoneIsValidE164: false,\n        emailIsValid: false,\n        CallSummary: FALLBACK,\n        FullTranscript: FALLBACK,\n        formattedPhone: FALLBACK,\n        summary: FALLBACK,\n        transcript: FALLBACK,\n        startedAt: new Date().toISOString(),\n        duration: 0,\n        contactName: '',\n        email: '',\n        callId,\n        firstName: 'Unknown',\n        lastName: 'Customer',\n        nameSource: 'unknown',\n        nameVerified: false,\n        shouldWriteNameToHubSpot: false,\n        identityDebug: { sourcePath: '', reason: 'not_final_payload' },\n        ...extra,\n      },\n    });\n\n    if (!isFinalPayload) {\n      return [makeEarly({})];\n    }\n\n    if (!callId) {\n      return [makeEarly({\n        skipReason: 'missing_or_invalid_call_id',\n        identityDebug: { sourcePath: '', reason: 'missing_or_invalid_call_id' },\n      })];\n    }\n\n    const base = root === message ? 'root' : 'message';\n    const scopes = [\n      { obj: message.call, base: base + '.call', bound: true },\n      { obj: message, base, bound: true },\n    ];\n    if (root !== message) {\n      if (root.call) scopes.push({ obj: root.call, base: 'root.call', bound: normalizedCallId(root.call.id) === callId });\n      scopes.push({ obj: root, base: 'root', bound: false });\n    }\n    const customerScopes = scopes.filter(({ bound, obj }) => bound && sameCallReferences(obj.customer, callId));\n    const customers = customerScopes.map(({ obj }) => obj.customer);\n    const phones = customers.flatMap(customer => [customer?.number, customer?.phone]);\n    const emails = customers.map(customer => customer?.email);\n    const supplied = value => value != null && value !== '';\n    const normalizePhone = value => normalizeToE164(value, defaultCountryDialDigits);\n    const normalizeEmail = value => typeof value === 'string' ? value.trim() : '';\n    const phoneKeys = phones.filter(supplied).map(normalizePhone);\n    const emailKeys = emails.filter(supplied).map(v => normalizeEmail(v).toLowerCase());\n    if (new Set(phoneKeys).size > 1 || new Set(emailKeys).size > 1) {\n      return [makeEarly({\n        skipReason: 'conflicting_customer_identifiers',\n        identityDebug: { sourcePath: '', reason: 'conflicting_customer_identifiers' },\n      })];\n    }\n    const checksEnabled = customers.every(c => !c || !Object.hasOwn(c, 'numberE164CheckEnabled') || c.numberE164CheckEnabled === true);\n    const normalizedPhone = (checksEnabled && phoneKeys[0]) || FALLBACK;\n    const phoneIsValidE164 = isValidE164Display(normalizedPhone);\n    const email = normalizeEmail(emails.find(supplied));\n    const emailIsValid = isValidEmail(email);\n\n    const rawSummary = finalText(scopes, callId, 'analysis', 'summary');\n    const rawTranscript = finalText(scopes, callId, 'artifact', 'transcript');\n    if (rawSummary === null || rawTranscript === null) {\n      return [makeEarly({ skipReason: 'conflicting_or_invalid_final_content' })];\n    }\n    const CallSummary = typeof rawSummary === 'string' && trimAscii(rawSummary) ? rawSummary : FALLBACK;\n    const FullTranscript = typeof rawTranscript === 'string' && trimAscii(rawTranscript) ? rawTranscript : FALLBACK;\n\n    const startedAt = new Date(\n      message?.call?.startedAt || message?.startedAt || Date.now(),\n    ).toISOString();\n\n    const isPlaceholder = (s) => !s || s === FALLBACK || trimAscii(s) === '';\n    const summaryLen = isPlaceholder(CallSummary) ? 0 : trimAscii(CallSummary).length;\n    const transcriptLen = isPlaceholder(FullTranscript) ? 0 : trimAscii(FullTranscript).length;\n    const hasSubstantialSummary = summaryLen >= 25;\n    const hasSubstantialTranscript = transcriptLen >= 80;\n\n    const hubspotProceed =\n      isFinalPayload && Boolean(callId) &&\n      hasSubstantialSummary &&\n      hasSubstantialTranscript &&\n      (phoneIsValidE164 || emailIsValid);\n\n    const idn = resolveIdentity(scopes, callId, customerScopes);\n    const contactName = trimUnicode(`${idn.firstName} ${idn.lastName}`.trim()) || '';\n\n    return [\n      {\n        json: {\n          normalizedPhone,\n          phoneIsValidE164,\n          emailIsValid,\n          CallSummary,\n          FullTranscript,\n          formattedPhone: normalizedPhone,\n          summary: CallSummary,\n          transcript: FullTranscript,\n          startedAt,\n          duration: Number(message?.call?.durationSeconds || message?.duration || 0),\n          contactName,\n          email,\n          callId,\n          redisLockKey: hubspotProceed ? 'vapi_crm_lock:' + callId : null,\n          firstName: idn.firstName,\n          lastName: idn.lastName,\n          nameSource: idn.nameSource,\n          nameVerified: idn.nameVerified,\n          shouldWriteNameToHubSpot: idn.shouldWriteNameToHubSpot,\n          identityDebug: idn.identityDebug,\n          vapiMessageType,\n          hubspotProceed,\n          skipped: false,\n        },\n      },\n    ];\n  } catch (error) {\n    return [\n      {\n        json: {\n          normalizedPhone: FALLBACK,\n          phoneIsValidE164: false,\n          emailIsValid: false,\n          CallSummary: FALLBACK,\n          FullTranscript: FALLBACK,\n          formattedPhone: FALLBACK,\n          summary: FALLBACK,\n          transcript: FALLBACK,\n          startedAt: new Date().toISOString(),\n          duration: 0,\n          contactName: '',\n          email: '',\n          callId: '',\n          firstName: 'Unknown',\n          lastName: 'Customer',\n          nameSource: 'unknown',\n          nameVerified: false,\n          shouldWriteNameToHubSpot: false,\n          identityDebug: { sourcePath: '', reason: 'processing_error' },\n          vapiMessageType: '',\n          hubspotProceed: false,\n          skipped: true,\n          skipReason: 'processing_error',\n          error: error.message,\n        },\n      },\n    ];\n  }\n}\n\n\nreturn runCleaningNode($json, typeof $env !== \"undefined\" && $env !== null ? $env : {});\n"
+      },
+      "id": "2",
+      "name": "JS Cleaning & Regex",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hubspot.example.invalid/crm/objects/2026-03/contacts/search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.hubspotSearchBody }}",
+        "options": {}
+      },
+      "id": "3",
+      "name": "HubSpot Search Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function nationalPhoneDigits(phone) {\n  if (typeof phone !== 'string' || !/^\\+[1-9]\\d{6,14}$/.test(phone)) return '';\n  const codes = (\n    '1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 ' +\n    '60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98 211 212 213 216 218 220 221 222 ' +\n    '223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 ' +\n    '244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 260 261 262 263 264 265 ' +\n    '266 267 268 269 290 291 297 298 299 350 351 352 353 354 355 356 357 358 359 370 371 ' +\n    '372 373 374 375 376 377 378 380 381 382 383 385 386 387 389 420 421 423 500 501 502 ' +\n    '503 504 505 506 507 508 509 590 591 592 593 594 595 596 597 598 599 670 672 673 674 ' +\n    '675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 800 808 850 852 ' +\n    '853 855 856 870 878 880 881 882 883 886 960 961 962 963 964 965 966 967 968 970 971 ' +\n    '972 973 974 975 976 977 979 992 993 994 995 996 998'\n  ).split(' ');\n  const country = codes.find(code => phone.startsWith('+' + code));\n  if (!country) return '';\n  const national = phone.slice(country.length + 1);\n  if ((country === '1' || country === '7') && national.length !== 10) return '';\n  return national;\n}\n\nfunction isValidE164Display(phone) {\n  return Boolean(nationalPhoneDigits(phone));\n}\n\nfunction normalizeToE164(input, defaultCountryDialDigits) {\n  if (typeof input !== 'string') return '';\n  const display = input.trim();\n  if (!/^(?:\\+\\d|0)(?:\\d|[ .-]|\\(\\d+\\))*$/.test(display) || /[ .-]$|\\(0\\)/.test(display)) return '';\n  const compact = display.replace(/[ ().-]/g, '');\n  let international = compact;\n  if (compact.startsWith('00')) international = '+' + compact.slice(2);\n  // The legacy fixture specifies an Iranian mobile in national trunk format.\n  // Other national formats need their own verified dialing contract.\n  else if (defaultCountryDialDigits === '98' && /^09\\d{9}$/.test(compact)) {\n    international = '+98' + compact.slice(1);\n  }\n  return isValidE164Display(international) ? international : '';\n}\n\nfunction successfulHubSpotResponse(value, statusCode) {\n  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;\n  const { errors } = value;\n  if (errors != null && (typeof errors !== 'object' || Object.keys(errors).length > 0)) return false;\n  return !value.error && !value.category && !value.subCategory && (!Object.hasOwn(value, 'success') || value.success === true) &&\n    (!Object.hasOwn(value, 'statusCode') || value.statusCode === statusCode) &&\n    (!Object.hasOwn(value, 'status') || value.status === 'success' || value.status === statusCode);\n}\n\nfunction readHubSpotContactId(contact, statusCode = 200) {\n  function positiveId(value) {\n    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);\n    return typeof value === 'string' && /^[1-9]\\d*$/.test(value) ? value : null;\n  }\n  if (!successfulHubSpotResponse(contact, statusCode) || (Object.hasOwn(contact, 'archived') && contact.archived !== false)) return null;\n  if (['body', 'results', 'total', 'paging'].some(key => Object.hasOwn(contact, key))) return null;\n  const id = positiveId(contact.id);\n  const props = contact.properties;\n  if (Object.hasOwn(contact, 'properties') && (!props || typeof props !== 'object' || Array.isArray(props))) return null;\n  if (props && Object.hasOwn(props, 'hs_object_id') && positiveId(props.hs_object_id) !== id) return null;\n  return id;\n}\n\nfunction matchingContactKeys(properties, cleaning, submittedKeys = []) {\n  const matched = [];\n  for (const [name, requested, verified] of [\n    ['phone', cleaning.normalizedPhone, cleaning.phoneIsValidE164],\n    ['email', cleaning.email, cleaning.emailIsValid],\n  ]) {\n    if (verified !== true || !Object.hasOwn(properties, name)) continue;\n    const stored = properties[name];\n    if (!submittedKeys.includes(name) && (stored == null || stored === '')) continue;\n    if (typeof stored !== 'string' || !stored.trim()) return null;\n    const equivalent = name === 'phone' ? normalizeToE164(stored) === requested :\n      stored.trim().toLowerCase() === requested.toLowerCase();\n    if (!equivalent) return null;\n    matched.push(name);\n  }\n  return matched;\n}\n\nfunction isValidEmail(email) {\n  if (typeof email !== 'string' || email.length > 254) return false;\n  const parts = email.split('@');\n  if (parts.length !== 2) return false;\n  const [local, domain] = parts;\n  if (!local || local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;\n  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)) return false;\n  const labels = domain.split('.');\n  return labels.length >= 2 && labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));\n}\n\nfunction routeHubSpotContactSearch(raw, key) {\n  const skip = {\n    contactExistsRoute: 'skip', hsContactId: null, crmSkipped: true, skipReason: 'ambiguous_or_invalid_contact_search',\n  };\n  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);\n  if (!successfulHubSpotResponse(raw, 200)) return skip;\n  const groups = key?.hubspotSearchBody?.filterGroups;\n  if (key?.hubspotProceed !== true || key.crmSkipped !== false || !Array.isArray(groups) || !groups.length) return skip;\n  const wrapped = Object.hasOwn(raw, 'body');\n  if (wrapped && ['total', 'results', 'paging'].some(field => Object.hasOwn(raw, field))) return skip;\n  const body = wrapped ? raw.body : raw;\n  if (!successfulHubSpotResponse(body, 200)) return skip;\n  const { total, results, paging } = body;\n  if (paging != null && (!isObject(paging) || Object.keys(paging).length > 0)) return skip;\n  if (!Array.isArray(results) || results.length !== total) return skip;\n  if (total === 0) {\n    // Search is eventually consistent. Only primary email has a CRM uniqueness constraint.\n    // A call-ID lock cannot serialize different calls which supply the same phone.\n    if (key.phoneIsValidE164 === true) return { ...skip, skipReason: 'phone_creation_uniqueness_unverified' };\n    if (key.hubspotSearchProperty !== 'email' || key.emailIsValid !== true || !isValidEmail(key.email)) return skip;\n    return { total, results, contactExistsRoute: 'create', hsContactId: null };\n  }\n  if (total !== 1) return skip;\n\n  const contact = results[0];\n  const id = readHubSpotContactId(contact);\n  if (!id || !isObject(contact.properties)) return skip;\n  const matchedKeys = matchingContactKeys(contact.properties, key);\n  return matchedKeys?.length ? { total, results, contactExistsRoute: 'update', hsContactId: id, matchedKeys } : skip;\n}\n\nconst key = $node['Gate HubSpot Upsert Key'].json;\nreturn [{ json: routeHubSpotContactSearch($input.item.json, key) }];"
+      },
+      "id": "22",
+      "name": "Gate Contact From Search",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        816,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hubspot.example.invalid/crm/objects/2026-03/notes",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => {\n  const escapeHtml = text => String(text).replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);\n  return {\n    properties: {\n      hs_timestamp: $json.startedAt,\n      hs_note_body: '<b>Callback context:</b><br>' + escapeHtml($json.CallSummary) +\n        '<br><br><small>Call ID: ' + escapeHtml($json.callId) + '</small>'\n    },\n    associations: [{\n      to: { id: String($json.contactId) },\n      types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 202 }]\n    }]\n  };\n})() }}",
+        "options": {}
+      },
+      "id": "6",
+      "name": "HubSpot Create Note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1392,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://langfuse.example.invalid/api/public/traces",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.traceBody }}",
+        "options": {}
+      },
+      "id": "8",
+      "name": "Langfuse Trace Log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "10",
+      "name": "HubSpot Mock Boundary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        624,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function nationalPhoneDigits(phone) {\n  if (typeof phone !== 'string' || !/^\\+[1-9]\\d{6,14}$/.test(phone)) return '';\n  const codes = (\n    '1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 ' +\n    '60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98 211 212 213 216 218 220 221 222 ' +\n    '223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 ' +\n    '244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 260 261 262 263 264 265 ' +\n    '266 267 268 269 290 291 297 298 299 350 351 352 353 354 355 356 357 358 359 370 371 ' +\n    '372 373 374 375 376 377 378 380 381 382 383 385 386 387 389 420 421 423 500 501 502 ' +\n    '503 504 505 506 507 508 509 590 591 592 593 594 595 596 597 598 599 670 672 673 674 ' +\n    '675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 800 808 850 852 ' +\n    '853 855 856 870 878 880 881 882 883 886 960 961 962 963 964 965 966 967 968 970 971 ' +\n    '972 973 974 975 976 977 979 992 993 994 995 996 998'\n  ).split(' ');\n  const country = codes.find(code => phone.startsWith('+' + code));\n  if (!country) return '';\n  const national = phone.slice(country.length + 1);\n  if ((country === '1' || country === '7') && national.length !== 10) return '';\n  return national;\n}\n\nfunction isValidE164Display(phone) {\n  return Boolean(nationalPhoneDigits(phone));\n}\n\nfunction isValidEmail(email) {\n  if (typeof email !== 'string' || email.length > 254) return false;\n  const parts = email.split('@');\n  if (parts.length !== 2) return false;\n  const [local, domain] = parts;\n  if (!local || local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;\n  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)) return false;\n  const labels = domain.split('.');\n  return labels.length >= 2 && labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));\n}\n\nfunction buildHubSpotSearchFilterBody(searchProperty, searchValue, email) {\n  const group = (propertyName, value) => ({ filters: [{ propertyName, operator: 'EQ', value }] });\n  const filterValue = searchProperty === 'phone' && !isValidE164Display(searchValue) ? '' : searchValue;\n  const filterGroups = [group(searchProperty, filterValue)];\n  if (searchProperty === 'phone' && email) filterGroups.push(group('email', email));\n  return { filterGroups, properties: ['phone', 'email', 'hs_object_id'], limit: 2 };\n}\n\nfunction gateHubSpotUpsertKey(cleaningJson) {\n  const j = cleaningJson || {};\n  const phoneOk = j.phoneIsValidE164 === true && isValidE164Display(j.normalizedPhone);\n  const emailOk = j.emailIsValid === true && isValidEmail(j.email);\n  if (!phoneOk && !emailOk) return { crmSkipped: true, skipReason: 'missing_valid_upsert_key' };\n  const property = phoneOk ? 'phone' : 'email';\n  const value = phoneOk ? j.normalizedPhone : j.email;\n  return {\n    crmSkipped: false,\n    hubspotSearchProperty: property,\n    hubspotSearchValue: value,\n    hubspotSearchBody: buildHubSpotSearchFilterBody(property, value, emailOk ? j.email : null),\n  };\n}\n\nconst item = $input.item.json;\nreturn [{ json: { ...item, ...gateHubSpotUpsertKey(item) } }];"
+      },
+      "id": "34",
+      "name": "Gate HubSpot Upsert Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.crmSkipped === true ? 1 : 0 }}"
+      },
+      "id": "35",
+      "name": "Switch HubSpot CRM Key",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        696,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function isPlaceholderIdentity(first, last) {\n  if (typeof first !== 'string' || typeof last !== 'string') return true;\n  const normalize = v => v.trim().toLowerCase().replace(/\\s+/gu, ' ');\n  const blocked = new Set([\n    '', 'unknown', 'customer', 'null', 'undefined', 'not provided', 'not extracted', 'data not provided',\n    'unknown customer', 'test user', 'demo user', 'sample user', 'caller customer', 'customer caller',\n  ]);\n  const f = normalize(first);\n  const l = normalize(last);\n  return blocked.has(f) || blocked.has(l) || blocked.has(f + ' ' + l);\n}\n\nfunction hasCompleteWritableName(first, last) {\n  return !isPlaceholderIdentity(first, last);\n}\n\nfunction buildHubSpotUpdateProperties(cleaningJson, matchedKeys) {\n  const j = cleaningJson || {};\n  const props = {};\n  if (j.phoneIsValidE164 === true && (!matchedKeys || matchedKeys.includes('phone'))) props.phone = j.normalizedPhone;\n  if (j.emailIsValid === true && (!matchedKeys || matchedKeys.includes('email'))) props.email = j.email;\n  if (j.shouldWriteNameToHubSpot === true && hasCompleteWritableName(j.firstName, j.lastName)) {\n    props.firstname = j.firstName;\n    props.lastname = j.lastName;\n  }\n  return { properties: props };\n}\n\nconst cleaning = $node['JS Cleaning & Regex'].json;\nconst selected = $input.item.json;\nif (selected.hsContactId != null && (!Array.isArray(selected.matchedKeys) || !selected.matchedKeys.length)) {\n  throw new Error('Missing verified HubSpot contact keys for update');\n}\nreturn [{ json: { ...selected, hubspotPatchBody: buildHubSpotUpdateProperties(cleaning, selected.matchedKeys) } }];"
+      },
+      "id": "36",
+      "name": "Prepare HubSpot Update Patch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function isPlaceholderIdentity(first, last) {\n  if (typeof first !== 'string' || typeof last !== 'string') return true;\n  const normalize = v => v.trim().toLowerCase().replace(/\\s+/gu, ' ');\n  const blocked = new Set([\n    '', 'unknown', 'customer', 'null', 'undefined', 'not provided', 'not extracted', 'data not provided',\n    'unknown customer', 'test user', 'demo user', 'sample user', 'caller customer', 'customer caller',\n  ]);\n  const f = normalize(first);\n  const l = normalize(last);\n  return blocked.has(f) || blocked.has(l) || blocked.has(f + ' ' + l);\n}\n\nfunction hasCompleteWritableName(first, last) {\n  return !isPlaceholderIdentity(first, last);\n}\n\nfunction buildHubSpotCreateProperties(cleaningJson) {\n  const j = cleaningJson || {};\n  const props = { lifecyclestage: 'lead' };\n  if (j.phoneIsValidE164 === true) props.phone = j.normalizedPhone;\n  if (j.emailIsValid === true) props.email = j.email;\n  if (j.shouldWriteNameToHubSpot === true && hasCompleteWritableName(j.firstName, j.lastName)) {\n    props.firstname = j.firstName;\n    props.lastname = j.lastName;\n  }\n  return { properties: props };\n}\n\nconst cleaning = $node['JS Cleaning & Regex'].json;\nreturn [{ json: { ...$input.item.json, hubspotCreateBody: buildHubSpotCreateProperties(cleaning) } }];"
+      },
+      "id": "37",
+      "name": "Prepare HubSpot Create Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.contactExistsRoute === 'update' ? 0 : ($json.contactExistsRoute === 'create' ? 1 : 2) }}"
+      },
+      "id": "11",
+      "name": "Route Contact Upsert",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        912,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://hubspot.example.invalid/crm/objects/2026-03/contacts/' + $json.hsContactId }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.hubspotPatchBody }}",
+        "options": {}
+      },
+      "id": "12",
+      "name": "HubSpot Update Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1152,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hubspot.example.invalid/crm/objects/2026-03/contacts",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.hubspotCreateBody }}",
+        "options": {}
+      },
+      "id": "13",
+      "name": "HubSpot Create Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1152,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function nationalPhoneDigits(phone) {\n  if (typeof phone !== 'string' || !/^\\+[1-9]\\d{6,14}$/.test(phone)) return '';\n  const codes = (\n    '1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 ' +\n    '60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98 211 212 213 216 218 220 221 222 ' +\n    '223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 ' +\n    '244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 260 261 262 263 264 265 ' +\n    '266 267 268 269 290 291 297 298 299 350 351 352 353 354 355 356 357 358 359 370 371 ' +\n    '372 373 374 375 376 377 378 380 381 382 383 385 386 387 389 420 421 423 500 501 502 ' +\n    '503 504 505 506 507 508 509 590 591 592 593 594 595 596 597 598 599 670 672 673 674 ' +\n    '675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 800 808 850 852 ' +\n    '853 855 856 870 878 880 881 882 883 886 960 961 962 963 964 965 966 967 968 970 971 ' +\n    '972 973 974 975 976 977 979 992 993 994 995 996 998'\n  ).split(' ');\n  const country = codes.find(code => phone.startsWith('+' + code));\n  if (!country) return '';\n  const national = phone.slice(country.length + 1);\n  if ((country === '1' || country === '7') && national.length !== 10) return '';\n  return national;\n}\n\nfunction isValidE164Display(phone) {\n  return Boolean(nationalPhoneDigits(phone));\n}\n\nfunction normalizeToE164(input, defaultCountryDialDigits) {\n  if (typeof input !== 'string') return '';\n  const display = input.trim();\n  if (!/^(?:\\+\\d|0)(?:\\d|[ .-]|\\(\\d+\\))*$/.test(display) || /[ .-]$|\\(0\\)/.test(display)) return '';\n  const compact = display.replace(/[ ().-]/g, '');\n  let international = compact;\n  if (compact.startsWith('00')) international = '+' + compact.slice(2);\n  // The legacy fixture specifies an Iranian mobile in national trunk format.\n  // Other national formats need their own verified dialing contract.\n  else if (defaultCountryDialDigits === '98' && /^09\\d{9}$/.test(compact)) {\n    international = '+98' + compact.slice(1);\n  }\n  return isValidE164Display(international) ? international : '';\n}\n\nfunction successfulHubSpotResponse(value, statusCode) {\n  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;\n  const { errors } = value;\n  if (errors != null && (typeof errors !== 'object' || Object.keys(errors).length > 0)) return false;\n  return !value.error && !value.category && !value.subCategory && (!Object.hasOwn(value, 'success') || value.success === true) &&\n    (!Object.hasOwn(value, 'statusCode') || value.statusCode === statusCode) &&\n    (!Object.hasOwn(value, 'status') || value.status === 'success' || value.status === statusCode);\n}\n\nfunction readHubSpotContactId(contact, statusCode = 200) {\n  function positiveId(value) {\n    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);\n    return typeof value === 'string' && /^[1-9]\\d*$/.test(value) ? value : null;\n  }\n  if (!successfulHubSpotResponse(contact, statusCode) || (Object.hasOwn(contact, 'archived') && contact.archived !== false)) return null;\n  if (['body', 'results', 'total', 'paging'].some(key => Object.hasOwn(contact, key))) return null;\n  const id = positiveId(contact.id);\n  const props = contact.properties;\n  if (Object.hasOwn(contact, 'properties') && (!props || typeof props !== 'object' || Array.isArray(props))) return null;\n  if (props && Object.hasOwn(props, 'hs_object_id') && positiveId(props.hs_object_id) !== id) return null;\n  return id;\n}\n\nfunction matchingContactKeys(properties, cleaning, submittedKeys = []) {\n  const matched = [];\n  for (const [name, requested, verified] of [\n    ['phone', cleaning.normalizedPhone, cleaning.phoneIsValidE164],\n    ['email', cleaning.email, cleaning.emailIsValid],\n  ]) {\n    if (verified !== true || !Object.hasOwn(properties, name)) continue;\n    const stored = properties[name];\n    if (!submittedKeys.includes(name) && (stored == null || stored === '')) continue;\n    if (typeof stored !== 'string' || !stored.trim()) return null;\n    const equivalent = name === 'phone' ? normalizeToE164(stored) === requested :\n      stored.trim().toLowerCase() === requested.toLowerCase();\n    if (!equivalent) return null;\n    matched.push(name);\n  }\n  return matched;\n}\n\nfunction acknowledgedContactId(raw, cleaning, statusCode, submittedKeys = ['phone', 'email']) {\n  if (!successfulHubSpotResponse(raw, statusCode) || (cleaning.phoneIsValidE164 !== true && cleaning.emailIsValid !== true)) return null;\n  const wrapped = Object.hasOwn(raw, 'body');\n  if (wrapped && ['id', 'properties', 'archived', 'total', 'results', 'paging'].some(key => Object.hasOwn(raw, key))) return null;\n  const contact = wrapped ? raw.body : raw;\n  const id = readHubSpotContactId(contact, statusCode);\n  return id && matchingContactKeys(contact.properties || {}, cleaning, submittedKeys) ? id : null;\n}\n\nconst c = $node['JS Cleaning & Regex'].json;\nconst selected = $node['Gate Contact From Search'].json;\nconst contactId = acknowledgedContactId($input.item.json, c, 200, selected.matchedKeys);\nif (!contactId || contactId !== selected.hsContactId) throw new Error('Invalid HubSpot contact ID after update');\nreturn [{ json: { ...c, contactId } }];"
+      },
+      "id": "14",
+      "name": "Set contactId (Updated)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function nationalPhoneDigits(phone) {\n  if (typeof phone !== 'string' || !/^\\+[1-9]\\d{6,14}$/.test(phone)) return '';\n  const codes = (\n    '1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 ' +\n    '60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98 211 212 213 216 218 220 221 222 ' +\n    '223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 ' +\n    '244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 260 261 262 263 264 265 ' +\n    '266 267 268 269 290 291 297 298 299 350 351 352 353 354 355 356 357 358 359 370 371 ' +\n    '372 373 374 375 376 377 378 380 381 382 383 385 386 387 389 420 421 423 500 501 502 ' +\n    '503 504 505 506 507 508 509 590 591 592 593 594 595 596 597 598 599 670 672 673 674 ' +\n    '675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 800 808 850 852 ' +\n    '853 855 856 870 878 880 881 882 883 886 960 961 962 963 964 965 966 967 968 970 971 ' +\n    '972 973 974 975 976 977 979 992 993 994 995 996 998'\n  ).split(' ');\n  const country = codes.find(code => phone.startsWith('+' + code));\n  if (!country) return '';\n  const national = phone.slice(country.length + 1);\n  if ((country === '1' || country === '7') && national.length !== 10) return '';\n  return national;\n}\n\nfunction isValidE164Display(phone) {\n  return Boolean(nationalPhoneDigits(phone));\n}\n\nfunction normalizeToE164(input, defaultCountryDialDigits) {\n  if (typeof input !== 'string') return '';\n  const display = input.trim();\n  if (!/^(?:\\+\\d|0)(?:\\d|[ .-]|\\(\\d+\\))*$/.test(display) || /[ .-]$|\\(0\\)/.test(display)) return '';\n  const compact = display.replace(/[ ().-]/g, '');\n  let international = compact;\n  if (compact.startsWith('00')) international = '+' + compact.slice(2);\n  // The legacy fixture specifies an Iranian mobile in national trunk format.\n  // Other national formats need their own verified dialing contract.\n  else if (defaultCountryDialDigits === '98' && /^09\\d{9}$/.test(compact)) {\n    international = '+98' + compact.slice(1);\n  }\n  return isValidE164Display(international) ? international : '';\n}\n\nfunction successfulHubSpotResponse(value, statusCode) {\n  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;\n  const { errors } = value;\n  if (errors != null && (typeof errors !== 'object' || Object.keys(errors).length > 0)) return false;\n  return !value.error && !value.category && !value.subCategory && (!Object.hasOwn(value, 'success') || value.success === true) &&\n    (!Object.hasOwn(value, 'statusCode') || value.statusCode === statusCode) &&\n    (!Object.hasOwn(value, 'status') || value.status === 'success' || value.status === statusCode);\n}\n\nfunction readHubSpotContactId(contact, statusCode = 200) {\n  function positiveId(value) {\n    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);\n    return typeof value === 'string' && /^[1-9]\\d*$/.test(value) ? value : null;\n  }\n  if (!successfulHubSpotResponse(contact, statusCode) || (Object.hasOwn(contact, 'archived') && contact.archived !== false)) return null;\n  if (['body', 'results', 'total', 'paging'].some(key => Object.hasOwn(contact, key))) return null;\n  const id = positiveId(contact.id);\n  const props = contact.properties;\n  if (Object.hasOwn(contact, 'properties') && (!props || typeof props !== 'object' || Array.isArray(props))) return null;\n  if (props && Object.hasOwn(props, 'hs_object_id') && positiveId(props.hs_object_id) !== id) return null;\n  return id;\n}\n\nfunction matchingContactKeys(properties, cleaning, submittedKeys = []) {\n  const matched = [];\n  for (const [name, requested, verified] of [\n    ['phone', cleaning.normalizedPhone, cleaning.phoneIsValidE164],\n    ['email', cleaning.email, cleaning.emailIsValid],\n  ]) {\n    if (verified !== true || !Object.hasOwn(properties, name)) continue;\n    const stored = properties[name];\n    if (!submittedKeys.includes(name) && (stored == null || stored === '')) continue;\n    if (typeof stored !== 'string' || !stored.trim()) return null;\n    const equivalent = name === 'phone' ? normalizeToE164(stored) === requested :\n      stored.trim().toLowerCase() === requested.toLowerCase();\n    if (!equivalent) return null;\n    matched.push(name);\n  }\n  return matched;\n}\n\nfunction acknowledgedContactId(raw, cleaning, statusCode, submittedKeys = ['phone', 'email']) {\n  if (!successfulHubSpotResponse(raw, statusCode) || (cleaning.phoneIsValidE164 !== true && cleaning.emailIsValid !== true)) return null;\n  const wrapped = Object.hasOwn(raw, 'body');\n  if (wrapped && ['id', 'properties', 'archived', 'total', 'results', 'paging'].some(key => Object.hasOwn(raw, key))) return null;\n  const contact = wrapped ? raw.body : raw;\n  const id = readHubSpotContactId(contact, statusCode);\n  return id && matchingContactKeys(contact.properties || {}, cleaning, submittedKeys) ? id : null;\n}\n\nconst c = $node['JS Cleaning & Regex'].json;\nconst contactId = acknowledgedContactId($input.item.json, c, 201);\nif (!contactId) throw new Error('Invalid HubSpot contact ID after create');\nreturn [{ json: { ...c, contactId } }];"
+      },
+      "id": "15",
+      "name": "Set contactId (Created)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Offline adaptation of the Langfuse route. Emit decision metadata only.\nconst cleaning = $node['JS Cleaning & Regex'].json;\nconst result = $input.item.json;\nconst skipped = result.crmSkipped === true;\nconst type = cleaning.vapiMessageType;\nconst eventType = ['end-of-call-report', 'call.ended', 'status-update'].includes(type) ? type : 'other';\nreturn [{ json: {\n  traceBody: {\n    ...(cleaning.callId ? { id: cleaning.callId } : {}),\n    name: 'vapi-call',\n    metadata: {\n      eventType,\n      outcome: skipped ? 'crm_skipped' : 'note_response_received',\n      ...(skipped ? { reason: result.skipReason } : {})\n    }\n  }\n} }];"
+      },
+      "id": "21",
+      "name": "Build Langfuse Trace",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.hubspotProceed === true ? 0 : 1 }}"
+      },
+      "id": "23",
+      "name": "IF Payload Ready",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        352,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$input.item.json, postAck: true } }];"
+      },
+      "id": "28",
+      "name": "Post Langfuse Noop",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"received\", \"message\": \"Payload acknowledged\" } }}",
+        "options": {}
+      },
+      "id": "29",
+      "name": "Vapi Immediate Ack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.2,
+      "position": [
+        288,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $json.redisLockKey }}",
+        "value": "={{ $json.startedAt || new Date().toISOString() }}",
+        "keyType": "string",
+        "expire": true,
+        "ttl": 604800,
+        "setMode": "nx"
+      },
+      "id": "30",
+      "name": "Redis Lock SET NX",
+      "type": "@franknitty69/n8n-nodes-redis-advanced.redisAdvanced",
+      "typeVersion": 1,
+      "position": [
+        400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.redis_result && $json.redis_result.success === true ? 0 : 1 }}"
+      },
+      "id": "31",
+      "name": "Switch Redis Lock",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        560,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$input.item.json, skipReason: $input.item.json.skipReason || 'incomplete_or_intermediate_payload', crmSkipped: true } }];"
+      },
+      "id": "32",
+      "name": "CRM Skip Ineligible",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$input.item.json, skipReason: 'redis_lock_contention_or_duplicate', crmSkipped: true } }];"
+      },
+      "id": "33",
+      "name": "CRM Skip Lock Miss",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        360
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Vapi Inbound": {
+      "main": [
+        [
+          {
+            "node": "Vapi Immediate Ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vapi Immediate Ack": {
+      "main": [
+        [
+          {
+            "node": "JS Cleaning & Regex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JS Cleaning & Regex": {
+      "main": [
+        [
+          {
+            "node": "IF Payload Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot Mock Boundary": {
+      "main": [
+        [
+          {
+            "node": "Gate HubSpot Upsert Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gate HubSpot Upsert Key": {
+      "main": [
+        [
+          {
+            "node": "Switch HubSpot CRM Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch HubSpot CRM Key": {
+      "main": [
+        [
+          {
+            "node": "HubSpot Search Contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Langfuse Trace",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot Search Contact": {
+      "main": [
+        [
+          {
+            "node": "Gate Contact From Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gate Contact From Search": {
+      "main": [
+        [
+          {
+            "node": "Route Contact Upsert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Contact Upsert": {
+      "main": [
+        [
+          {
+            "node": "Prepare HubSpot Update Patch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare HubSpot Create Body",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Langfuse Trace",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HubSpot Update Patch": {
+      "main": [
+        [
+          {
+            "node": "HubSpot Update Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HubSpot Create Body": {
+      "main": [
+        [
+          {
+            "node": "HubSpot Create Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot Update Contact": {
+      "main": [
+        [
+          {
+            "node": "Set contactId (Updated)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot Create Contact": {
+      "main": [
+        [
+          {
+            "node": "Set contactId (Created)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set contactId (Updated)": {
+      "main": [
+        [
+          {
+            "node": "HubSpot Create Note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set contactId (Created)": {
+      "main": [
+        [
+          {
+            "node": "HubSpot Create Note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot Create Note": {
+      "main": [
+        [
+          {
+            "node": "Build Langfuse Trace",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Langfuse Trace Log": {
+      "main": [
+        [
+          {
+            "node": "Post Langfuse Noop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Langfuse Noop": {
+      "main": [
+        []
+      ]
+    },
+    "Switch Redis Lock": {
+      "main": [
+        [
+          {
+            "node": "HubSpot Mock Boundary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM Skip Lock Miss",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Langfuse Trace": {
+      "main": [
+        [
+          {
+            "node": "Langfuse Trace Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Payload Ready": {
+      "main": [
+        [
+          {
+            "node": "Redis Lock SET NX",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM Skip Ineligible",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis Lock SET NX": {
+      "main": [
+        [
+          {
+            "node": "Switch Redis Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Skip Ineligible": {
+      "main": [
+        [
+          {
+            "node": "Build Langfuse Trace",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Skip Lock Miss": {
+      "main": [
+        [
+          {
+            "node": "Build Langfuse Trace",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

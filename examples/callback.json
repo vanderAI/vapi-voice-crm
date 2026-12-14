@@ -1,0 +1,33 @@
+{
+  "body": {
+    "message": {
+      "type": "end-of-call-report",
+      "call": {
+        "id": "call-example",
+        "startedAt": "2026-01-01T14:00:00.000Z",
+        "customer": { "number": "+1 (415) 555-0127" }
+      },
+      "analysis": {
+        "summary": "The caller asked for a weekday afternoon callback about website enquiries."
+      },
+      "artifact": {
+        "transcript": "Assistant: I can ask the team to follow up about website enquiries.\nUser: Weekday afternoons work best.",
+        "structuredOutputs": {
+          "crm_identity_v1": {
+            "result": {
+              "caller_first_name": "Avery",
+              "caller_last_name": "Lane",
+              "caller_full_name": "Avery Lane",
+              "identity_confidence": 0.97,
+              "identity_source": "caller_self_reported",
+              "caller_confirmed_identity": true,
+              "identity_confirmation_method": "caller_readback_confirmed",
+              "identity_confidence_reason": "The caller confirmed the full-name readback.",
+              "should_write_name_to_crm": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

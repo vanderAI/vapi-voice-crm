@@ -1,0 +1,10 @@
+.env
+.env.*
+*.pem
+*.key
+*.log
+.DS_Store
+node_modules/
+coverage/
+recordings/
+exports/
