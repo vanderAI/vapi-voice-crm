@@ -4,6 +4,16 @@ Turn a qualified voice enquiry into a HubSpot callback note while protecting con
 
 The contact key and the authority to change a name are separate. A verified phone match can support follow-up even when the name is unverified. In that case the update omits both name fields. A confirmed `crm_identity_v1` result is required to send them.
 
+## Video Demonstration
+
+[![From conversation to CRM. Download the 2:51 video demonstration.](docs/voice-crm-demo-thumbnail.png)](https://github.com/vanderAI/vapi-voice-crm/releases/download/voice-crm-demo-v01/Identity-Safe-Qualified-Callback-final-release-v01.mp4)
+
+Follow an inbound demo call through Vapi, n8n and Redis to a HubSpot note with a qualified callback preference. The recording shows how a confirmed structured result authorizes the CRM name update.
+
+The video shows an earlier implementation and uses a synthetic caller voice. The V3 offline replay below runs the current repository workflow with mock providers.
+
+[Download the video (1080p MP4, 2:51)](https://github.com/vanderAI/vapi-voice-crm/releases/download/voice-crm-demo-v01/Identity-Safe-Qualified-Callback-final-release-v01.mp4)
+
 ## Run the offline replay
 
 Use Node.js 24 and run the replay from the repository root.
